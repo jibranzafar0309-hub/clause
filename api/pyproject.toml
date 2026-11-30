@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [
     { name = "jibran zafar", email = "jibranzafar0309@gmail.com" }
 ]
-requires-python = ">=3.13"
+requires-python = ">=3.12"
 dependencies = [
     "fastapi[standard]>=0.162.3",
     "fastembed>=0.7.4",

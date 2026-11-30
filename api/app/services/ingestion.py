@@ -77,8 +77,15 @@ def ingest(path: str | None = None) -> int:
     return len(chunks)
 
 
+# if __name__ == "__main__":
+#     print(ingest(), "chunks indexed")
+
 if __name__ == "__main__":
-    print(ingest(), "chunks indexed")
+    print("Starting ingestion...")
+    n = ingest()
+    print(n, "chunks indexed")
 
 # cd api
 # uv run python -m app.services.ingestion
+
+print("1: file started")
