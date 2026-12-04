@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     # Prompts
     system_prompt_version: str = "v1"
 
+    # PostgreSQL Database
+    database_uri: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

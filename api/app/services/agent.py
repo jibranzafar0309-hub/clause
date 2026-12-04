@@ -1,24 +1,26 @@
-import sqlite3
+import aiosqlite
+# import sqlite3
 from uuid import uuid4
 
 from langchain.agents import create_agent
 from langchain.messages import AIMessage, HumanMessage, ToolMessage
-from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app.core.config import get_settings
 from app.llm.models import get_chat_model
 from app.middleware.stacks import default_stack
 from app.prompts.loader import get_prompt
 from app.rag.vectorstore import get_vector_store
-from app.schemas import AgentReply, Source, ToolCall
+from app.schemas.agent import AgentReply, Source, ToolCall
 from app.tools.knowledge.handbook import file_search
-
-conn = sqlite3.connect("memory.db", check_same_thread=False)
-checkpointer = SqliteSaver(conn)
+from app.tools.mcp.orders import orders_mcp
+# conn = sqlite3.connect("memory.db", check_same_thread=False)
+# checkpointer = SqliteSaver(conn)
 
 
 class ClauseAgent:
-    def __init__(self):
+    def __init__(self, checkpointer: AsyncSqliteSaver, order_tools: list) -> None:
+        self.checkpointer = checkpointer
         self.settings = get_settings()
         self.store = get_vector_store(settings=self.settings)
 
@@ -26,6 +28,7 @@ class ClauseAgent:
             model=get_chat_model(settings=self.settings),
             tools=[
                 file_search(store=self.store, top_k=self.settings.top_k),
+                *order_tools, # Order MCP tools
             ],
             system_prompt=get_prompt(
                 name="support/system", version=self.settings.system_prompt_version
@@ -34,35 +37,46 @@ class ClauseAgent:
             checkpointer=checkpointer,
         )
 
-    def ask(self, question: str, thread_id: str | None = None) -> AgentReply:
-        thread_id = thread_id or str(uuid4())  # no id = new conversation
+    @classmethod
+    async def create(cls) -> "ClauseAgent":
+        conn = await aiosqlite.connect(database="memory.db")
 
-        result = self.agent.invoke(
-            {"messages": [HumanMessage(question)]},
-            config={"configurable": {"thread_id": thread_id}},
-        )
-        messages = result["messages"]
+        async with orders_mcp() as mcp:
+            tools = await mcp.list_tools()
 
-        tool_calls: list[ToolCall] = []  # tools the LLM chose to call
-        sources: list[Source] = []  # chunks those tools returned
-        for message in messages:
-            # 1. The LLM asked for a tool -> record name + args
-            if isinstance(message, AIMessage):
-                tool_calls.extend(
-                    ToolCall(name=call["name"], args=call["args"])
-                    for call in message.tool_calls
-                )
+        return cls(checkpointer=AsyncSqliteSaver(conn), order_tools=tools)
 
-            # 2. The tool answered -> collect its sources (the artifact)
-            if isinstance(message, ToolMessage) and message.artifact:
-                sources.extend(message.artifact)
 
-        return AgentReply(
-            answer=messages[-1].text,
-            thread_id=thread_id,
-            tool_calls=tool_calls,
-            sources=sources,
-        )
+    async def ask(self, question: str, thread_id: str | None = None) -> AgentReply:
+            thread_id = thread_id or str(uuid4())  # no id = new conversation
 
-    def close(self):
-        self.store.client.close()
+            result = await self.agent.ainvoke(
+                {"messages": [HumanMessage(question)]},
+                config={"configurable": {"thread_id": thread_id}},
+            )
+            messages = result["messages"]
+
+            tool_calls: list[ToolCall] = []  # tools the LLM chose to call
+            sources: list[Source] = []  # chunks those tools returned
+            for message in messages:
+                # 1. The LLM asked for a tool -> record name + args
+                if isinstance(message, AIMessage):
+                    tool_calls.extend(
+                        ToolCall(name=call["name"], args=call["args"])
+                        for call in message.tool_calls
+                    )
+
+                # 2. The tool answered -> collect its sources (the artifact)
+                if isinstance(message, ToolMessage) and message.name == "search_handbook" and message.artifact:
+                    sources.extend(message.artifact)
+
+            return AgentReply(
+                answer=messages[-1].text,
+                thread_id=thread_id,
+                tool_calls=tool_calls, 
+                sources=sources,
+            )
+
+    async def close(self) -> None:
+            await self.checkpointer.conn.close()
+            self.store.client.close()
